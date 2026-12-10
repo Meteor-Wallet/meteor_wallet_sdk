@@ -142,3 +142,4 @@ dist
 
 # meteor files
 **/meteor-near-connect.js
+**/meteor-near-connect-virtuals.js

@@ -1,0 +1,84 @@
+From cc3f41f83012655603edb9d8837271e9d979f147 Mon Sep 17 00:00:00 2001
+From: liho-coder <352261264+liho-coder@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 19:09:57 +0800
+Subject: [PATCH] local: Meteor Wallet against wallet.virtuals.my
+
+---
+ README.md                                   | 14 +++++++++++
+ example/package.json                        |  3 ++-
+ example/scripts/meteor-virtuals-manifest.js | 27 +++++++++++++++++++++
+ 3 files changed, 43 insertions(+), 1 deletion(-)
+ create mode 100644 example/scripts/meteor-virtuals-manifest.js
+
+diff --git a/README.md b/README.md
+index 6f2c623..01f7ccd 100644
+--- a/README.md
++++ b/README.md
+@@ -319,3 +319,17 @@ This adds skill loading guidance to your agent config so it can discover and use
+ Andrey Lebedev
+ 
+ andry.lebedev0@gmail.com
++
++## Test Meteor against wallet.virtuals.my (local, Meteor team)
++
++Points "Meteor Wallet → Meteor Web" at the migration playground, which serves Meteor v1 or v2.
++
++```bash
++# 1. Build the Meteor executor for the playground (meteor_wallet_sdk, branch feat/near-connect-wallet-url-override)
++cd meteor_wallet_sdk/packages/meteor-near-connect && bun install && bun run build:virtuals
++# 2. Run this example with the patched manifest (expects meteor_wallet_sdk next to near-connect-local,
++#    or set METEOR_SDK_DIR)
++cd near-connect-local/example && yarn && yarn start:meteor-virtuals
++# 3. Open http://localhost:1234/near-connect/ → Connect → Meteor Wallet → Meteor Web
++```
++Add `?pg=1` on wallet.virtuals.my once to get the v1/v2 switch.
+diff --git a/example/package.json b/example/package.json
+index 355e416..9c50301 100644
+--- a/example/package.json
++++ b/example/package.json
+@@ -8,7 +8,8 @@
+     "copy-manifest": "node scripts/copy-manifest.js",
+     "build": "cd ../near-wallets && EXAMPLE=true yarn build:wallets && cd ../example && yarn copy-manifest && vite build && echo '*' > dist/CORS",
+     "deploy": "surge ./dist",
+-    "type-check": "tsc --noEmit"
++    "type-check": "tsc --noEmit",
++    "start:meteor-virtuals": "node scripts/meteor-virtuals-manifest.js && vite"
+   },
+   "dependencies": {
+     "@hot-labs/near-connect": "^0.11.0",
+diff --git a/example/scripts/meteor-virtuals-manifest.js b/example/scripts/meteor-virtuals-manifest.js
+new file mode 100644
+index 0000000..7bfcac0
+--- /dev/null
++++ b/example/scripts/meteor-virtuals-manifest.js
+@@ -0,0 +1,27 @@
++// Local-only: the upstream manifest, with Meteor Wallet pointed at the migration playground
++// (https://wallet.virtuals.my) and its executor served from this example's public/ folder.
++// Build the executor first in meteor_wallet_sdk: `cd packages/meteor-near-connect && bun run build:virtuals`.
++import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
++import path from "path";
++
++const WALLET = process.env.METEOR_WALLET_BASE_URL ?? "https://wallet.virtuals.my";
++const sdkDir = process.env.METEOR_SDK_DIR ?? path.resolve(import.meta.dirname, "../../../meteor_wallet_sdk");
++const executorSrc = path.join(sdkDir, "near-connect/meteor-near-connect-virtuals.js");
++const publicDir = path.join(import.meta.dirname, "../public");
++const executorName = "meteor-near-connect-virtuals.js";
++
++if (!existsSync(executorSrc)) {
++  console.error(`Missing ${executorSrc}\nRun: cd ${sdkDir}/packages/meteor-near-connect && bun run build:virtuals`);
++  process.exit(1);
++}
++mkdirSync(path.join(publicDir, "repository"), { recursive: true });
++copyFileSync(executorSrc, path.join(publicDir, executorName));
++
++const manifest = JSON.parse(readFileSync(path.join(import.meta.dirname, "../../repository/manifest.json"), "utf8"));
++const meteor = manifest.wallets.find((w) => w.id === "meteor-wallet");
++if (!meteor) throw new Error("meteor-wallet not in manifest");
++meteor.executor = `http://localhost:1234/near-connect/${executorName}`;
++meteor.platform = { ...meteor.platform, web: WALLET };
++meteor.permissions.allowsOpen = [...new Set([WALLET, ...meteor.permissions.allowsOpen])];
++writeFileSync(path.join(publicDir, "repository/manifest.json"), JSON.stringify(manifest, null, 2));
++console.log(`Meteor Wallet -> ${WALLET} (executor ${meteor.executor})`);
+-- 
+2.54.0 (Apple Git-157)
+

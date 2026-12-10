@@ -5,6 +5,7 @@
   "description": "Meteor NEAR Connect SDK",
   "scripts": {
     "build": "vite build",
+    "build:virtuals": "METEOR_WALLET_BASE_URL=https://wallet.virtuals.my METEOR_EXECUTOR_OUT_NAME=meteor-near-connect-virtuals.js vite build",
     "build-watch": "vite build --watch",
     "build-dev-watch": "NODE_ENV=development vite build --watch",
     "dev": "vite dev --config vite.dev.config.ts",
