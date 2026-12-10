@@ -4,6 +4,15 @@ import { nodePolyfills } from "vite-plugin-node-polyfills";
 
 console.log(`Running Vite with NODE_ENV=${process.env.NODE_ENV}`);
 
+/**
+ * METEOR_WALLET_BASE_URL (optional) points "Meteor Web" at another wallet origin, e.g. the
+ * migration playground: `bun run build:virtuals`. Unset = production, and the output file name
+ * stays meteor-near-connect.js.
+ */
+const walletBaseUrl = process.env.METEOR_WALLET_BASE_URL?.replace(/\/+$/, "");
+if (walletBaseUrl) new URL(walletBaseUrl); // fail the build on a malformed URL
+const outName = process.env.METEOR_EXECUTOR_OUT_NAME ?? "meteor-near-connect.js";
+
 export default defineConfig(({ mode }) => ({
   plugins: [nodePolyfills()],
   root: "./",
@@ -18,6 +27,7 @@ export default defineConfig(({ mode }) => ({
   },
   define: {
     "process.env.NODE_ENV": JSON.stringify(process.env.NODE_ENV ?? mode),
+    ...(walletBaseUrl ? { __METEOR_WALLET_BASE_URL__: JSON.stringify(walletBaseUrl) } : {}),
   },
   build: {
     emptyOutDir: false,
@@ -27,8 +37,8 @@ export default defineConfig(({ mode }) => ({
         main: `./src/meteor-near-connect/nearConnectExecutor.ts`,
       },
       output: {
-        entryFileNames: `meteor-near-connect.js`,
-        assetFileNames: `meteor-near-connect.js`,
+        entryFileNames: outName,
+        assetFileNames: outName,
         format: "iife",
       },
       watch: {
