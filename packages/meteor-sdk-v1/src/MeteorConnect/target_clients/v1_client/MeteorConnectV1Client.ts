@@ -18,6 +18,7 @@ import { MeteorConnectClientBase } from "../base/MeteorConnectClientBase";
 import type { TMeteorConnectV1ExecutionTargetConfig } from "./MeteorConnectV1Client.types";
 import { getExtensionSupportedFeatures } from "./utils/getExtensionSupportedFeatures";
 import { nearActionToSdkV1Action } from "./utils/nearActionToSdkV1Action";
+import { functionCallKeyToRemove, signedInPublicKeys } from "./utils/signedInPublicKeys";
 import type { Action as MeteorNativeAction } from "../../../near_utils/actionCreator/actions";
 import { PublicKey as CustomPublicKey } from "../../../near_utils/actionCreator/public_key";
 import type { Action as SdkV1Action } from "../../../near_utils/wallet_selector_actions.types";
@@ -175,19 +176,10 @@ export class MeteorConnectV1Client extends MeteorConnectClientBase {
       if (response.success) {
         const signedInAccount = response.payload;
 
-        const addedPublicKey = signedInAccount.accessKey?.getPublicKey().toString();
-
-        const publicKeys: TMeteorConnectPublicKey[] = [];
-
-        if (addedPublicKey) {
-          publicKeys.push({
-            type: "ed25519",
-            publicKey: addedPublicKey,
-            meta: {
-              addFunctionCallKey,
-            },
-          });
-        }
+        const publicKeys = signedInPublicKeys({
+          responseAccessKeyPublicKey: signedInAccount.accessKey?.getPublicKey().toString(),
+          addFunctionCallKey,
+        });
 
         let signedMessage:
           | TMCActionOutput<Extract<R, { id: "near::sign_in_and_sign_message" }>>["signedMessage"]
@@ -225,10 +217,10 @@ export class MeteorConnectV1Client extends MeteorConnectClientBase {
     }
 
     if (request.id === "near::sign_out") {
-      if (
-        request.expandedInput.account.publicKeys == null ||
-        request.expandedInput.account.publicKeys.length === 0
-      ) {
+      // Nothing to delete only when sign-in recorded no added key; a known key always reaches
+      // wallet.signOut so it is removed on chain.
+      const keyToRemove = functionCallKeyToRemove(request.expandedInput.account.publicKeys);
+      if (keyToRemove == null) {
         return request.expandedInput.account.identifier;
       }
 
@@ -239,7 +231,7 @@ export class MeteorConnectV1Client extends MeteorConnectClientBase {
 
       await wallet.signOut({
         accountIdentifier: request.expandedInput.account.identifier,
-        functionCallKey: request.expandedInput.account.publicKeys[0]?.meta?.addFunctionCallKey,
+        functionCallKey: keyToRemove,
       });
       return request.expandedInput.account.identifier;
     }

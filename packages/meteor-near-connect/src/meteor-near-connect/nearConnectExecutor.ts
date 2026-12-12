@@ -39,13 +39,21 @@ import { base64 } from "@scure/base";
 import { serialize } from "borsh";
 import type { PartialBy } from "../../../meteor-sdk-v1/src/ported_common/utils/special_typescript_types";
 import { SelectorStorageKeyStore } from "../utils/keystore";
-import { createSelectorNativeAppOpener } from "./selectorNativeAppOpener";
+import {
+  type IMeteorStoredData,
+  METEOR_ACCOUNT_DATA_KEY,
+  meteorConnectToNearConnectAccount,
+  requireMeteorData,
+  resolveMeteorData,
+  signOutPlan,
+} from "./meteorAccountData";
 import type {
   NaerConnectAccountWithSignedMessage,
   NearConnectAccount,
   NearConnectNetwork,
   NearConnectSignedMessage,
 } from "./near-connect.types";
+import { createSelectorNativeAppOpener } from "./selectorNativeAppOpener";
 import { head } from "./view";
 
 const logoImage = new Image();
@@ -158,13 +166,6 @@ async function getMeteorConnect(): Promise<MeteorConnect> {
   return meteorConnect;
 }
 
-function meteorConnectToNearConnectAccount(metAccount: IMeteorConnectAccount): NearConnectAccount {
-  return {
-    accountId: metAccount.identifier.accountId,
-    publicKey: metAccount.publicKeys[0]?.publicKey,
-  };
-}
-
 function meteorConnectSignedMessageToNearConnectSignedMessage(
   metSignedMessage: NearSignedMessage,
 ): NearConnectSignedMessage {
@@ -175,26 +176,26 @@ function meteorConnectSignedMessageToNearConnectSignedMessage(
   };
 }
 
-interface IMeteorStoredData {
-  account: NearConnectAccount;
-  identifier: IMeteorConnectAccountIdentifier;
-  /** Present on new sessions; omitted legacy records fall back to the SDK account's key list. */
-  hasAddedPublicKey?: boolean;
-}
-
 async function setMeteorData(data: IMeteorStoredData): Promise<void> {
-  await selectorStorage.setItem("meteor-account-data", JSON.stringify(data));
+  await selectorStorage.setItem(METEOR_ACCOUNT_DATA_KEY, JSON.stringify(data));
 }
 
-async function getMeteorData(): Promise<IMeteorStoredData | undefined> {
-  const str = await selectorStorage.getItem("meteor-account-data");
-  if (str != null) {
-    return JSON.parse(str);
-  }
-}
+const sdkAccountsForNetwork = async (): Promise<IMeteorConnectAccount[]> =>
+  (await getMeteorConnect()).getAllAccounts({
+    blockchain: "near",
+    network: window.selector.network,
+  });
+
+/** The signed-in account's record, rebuilt from the SDK account if the connector closed early. */
+const getMeteorData = () =>
+  resolveMeteorData({ storage: selectorStorage, getAccounts: sdkAccountsForNetwork });
+
+/** For actions that need an account: throws a clear "connect again" error instead of no-op. */
+const requireSignedIn = () =>
+  requireMeteorData({ storage: selectorStorage, getAccounts: sdkAccountsForNetwork });
 
 async function clearMeteorData(): Promise<void> {
-  await selectorStorage.removeItem("meteor-account-data");
+  await selectorStorage.removeItem(METEOR_ACCOUNT_DATA_KEY);
 }
 
 const logger = MeteorLogger.createLogger("NearConnect:MeteorWallet");
@@ -326,159 +327,142 @@ class NearWallet implements Omit<NearWalletBase, "manifest"> {
 
   signOut = async (_data?: { network?: NearConnectNetwork }): Promise<void> => {
     const meteorData = await getMeteorData();
-
-    if (meteorData != null) {
-      const met = await getMeteorConnect();
-      const connectedAccount = await met.getAccount(meteorData.identifier);
-      if (connectedAccount == null) {
-        await clearMeteorData();
-        return;
-      }
-
-      const hasAddedPublicKey =
-        meteorData.hasAddedPublicKey ?? connectedAccount.publicKeys.length > 0;
-      if (!hasAddedPublicKey) {
-        await met.removeSignedInAccount(meteorData.identifier);
-        await clearMeteorData();
-        return;
-      }
-
-      const action = await met.createAction({
-        id: "near::sign_out",
-        input: {
-          target: meteorData.identifier,
-        },
-      });
-      await promptActionForResponse(action);
+    if (meteorData == null) return;
+    const met = await getMeteorConnect();
+    const plan = signOutPlan(meteorData, await met.getAccount(meteorData.identifier));
+    if (plan === "clear_record") {
       await clearMeteorData();
+      return;
     }
+    if (plan === "forget_locally") {
+      await met.removeSignedInAccount(meteorData.identifier);
+      await clearMeteorData();
+      return;
+    }
+
+    const action = await met.createAction({
+      id: "near::sign_out",
+      input: {
+        target: meteorData.identifier,
+      },
+    });
+    await promptActionForResponse(action);
+    await clearMeteorData();
   };
 
   signMessage = async (payload: SignMessageParams): Promise<NearConnectSignedMessage> => {
-    const meteorData = await getMeteorData();
+    const meteorData = await requireSignedIn();
+    const met = await getMeteorConnect();
+    const action = await met.createAction({
+      id: "near::sign_message",
+      input: {
+        target: meteorData.identifier,
+        messageParams: payload,
+      },
+    });
 
-    if (meteorData != null) {
-      const met = await getMeteorConnect();
-      const action = await met.createAction({
-        id: "near::sign_message",
-        input: {
-          target: meteorData.identifier,
-          messageParams: payload,
-        },
-      });
+    const response = await promptActionForResponse(action);
 
-      const response = await promptActionForResponse(action);
+    logger.log(`Sign message executed for account ${response.accountId}`, response);
 
-      logger.log(`Sign message executed for account ${response.accountId}`, response);
-
-      return meteorConnectSignedMessageToNearConnectSignedMessage(response);
-    }
+    return meteorConnectSignedMessageToNearConnectSignedMessage(response);
   };
 
   signAndSendTransaction = async (
     payload: SignAndSendTransactionParams,
   ): Promise<FinalExecutionOutcome> => {
-    const meteorData = await getMeteorData();
+    const meteorData = await requireSignedIn();
+    const met = await getMeteorConnect();
+    const action = await met.createAction({
+      id: "near::sign_transactions",
+      input: {
+        target: meteorData.identifier,
+        transactions: [
+          {
+            actions: payload.actions.map((action) =>
+              convertSelectorActionToNearAction(action as TMeteorAction),
+            ),
+            receiverId: payload.receiverId,
+          },
+        ],
+      },
+    });
 
-    if (meteorData != null) {
-      const met = await getMeteorConnect();
-      const action = await met.createAction({
-        id: "near::sign_transactions",
-        input: {
-          target: meteorData.identifier,
-          transactions: [
-            {
-              actions: payload.actions.map((action) =>
-                convertSelectorActionToNearAction(action as TMeteorAction),
-              ),
-              receiverId: payload.receiverId,
-            },
-          ],
-        },
-      });
+    const response = await promptActionForResponse(action);
 
-      const response = await promptActionForResponse(action);
-
-      return response[0];
-    }
+    return response[0];
   };
 
   signAndSendTransactions = async (
     payload: SignAndSendTransactionsParams,
   ): Promise<Array<FinalExecutionOutcome>> => {
-    const meteorData = await getMeteorData();
+    const meteorData = await requireSignedIn();
+    const met = await getMeteorConnect();
+    const action = await met.createAction({
+      id: "near::sign_transactions",
+      input: {
+        target: meteorData.identifier,
+        transactions: payload.transactions.map((transaction) => {
+          return {
+            actions: transaction.actions.map((action) =>
+              convertSelectorActionToNearAction(action as TMeteorAction),
+            ),
+            receiverId: transaction.receiverId,
+          };
+        }),
+      },
+    });
 
-    if (meteorData != null) {
-      const met = await getMeteorConnect();
-      const action = await met.createAction({
-        id: "near::sign_transactions",
-        input: {
-          target: meteorData.identifier,
-          transactions: payload.transactions.map((transaction) => {
-            return {
-              actions: transaction.actions.map((action) =>
-                convertSelectorActionToNearAction(action as TMeteorAction),
-              ),
-              receiverId: transaction.receiverId,
-            };
-          }),
-        },
-      });
-
-      return await promptActionForResponse(action);
-    }
+    return await promptActionForResponse(action);
   };
 
   signDelegateActions = async (
     payload: SignDelegateActionsParams,
   ): Promise<SignDelegateActionsResponse> => {
-    const meteorData = await getMeteorData();
+    const meteorData = await requireSignedIn();
+    const met = await getMeteorConnect();
+    const action = await met.createAction({
+      id: "near::sign_delegate_actions",
+      input: {
+        target: meteorData.identifier,
+        // NEAR Connect hands delegate actions over in its connector format, exactly like
+        // transactions, so they are converted the same way. Passed through unconverted, the
+        // Meteor Mobile bridge cannot read them and fails to prepare the request.
+        delegateActions: payload.delegateActions.map((delegateAction) => ({
+          receiverId: delegateAction.receiverId,
+          actions: delegateAction.actions.map((action) =>
+            convertSelectorActionToNearAction(action as TMeteorAction),
+          ),
+        })),
+      },
+    });
 
-    if (meteorData != null) {
-      const met = await getMeteorConnect();
-      const action = await met.createAction({
-        id: "near::sign_delegate_actions",
-        input: {
-          target: meteorData.identifier,
-          // NEAR Connect hands delegate actions over in its connector format, exactly like
-          // transactions, so they are converted the same way. Passed through unconverted, the
-          // Meteor Mobile bridge cannot read them and fails to prepare the request.
-          delegateActions: payload.delegateActions.map((delegateAction) => ({
-            receiverId: delegateAction.receiverId,
-            actions: delegateAction.actions.map((action) =>
-              convertSelectorActionToNearAction(action as TMeteorAction),
-            ),
-          })),
-        },
-      });
+    const response = await promptActionForResponse(action);
 
-      const response = await promptActionForResponse(action);
+    console.log("NEAR Connect version", nearConnectVersion);
 
-      console.log("NEAR Connect version", nearConnectVersion);
-
-      if (nearConnectVersion == null) {
-        return {
-          signedDelegateActions: response.signedDelegatesWithHashes,
-        } as any;
-      }
-
-      const signedDelegateActions: string[] = response.signedDelegatesWithHashes.map(
-        ({ signedDelegate }): string => {
-          return base64.encode(serialize(SCHEMA.SignedDelegate, signedDelegate));
-          /* return {
-            delegateAction: signedDelegate.delegateAction,
-            signature: {
-              dataBase64: base64.encode(new Uint8Array(signedDelegate.signature.data)),
-              keyType: signedDelegate.signature.ed25519Signature != null ? "ed25519" : "secp256k1",
-            },
-          }; */
-        },
-      );
-
+    if (nearConnectVersion == null) {
       return {
-        signedDelegateActions,
+        signedDelegateActions: response.signedDelegatesWithHashes,
       } as any;
     }
+
+    const signedDelegateActions: string[] = response.signedDelegatesWithHashes.map(
+      ({ signedDelegate }): string => {
+        return base64.encode(serialize(SCHEMA.SignedDelegate, signedDelegate));
+        /* return {
+          delegateAction: signedDelegate.delegateAction,
+          signature: {
+            dataBase64: base64.encode(new Uint8Array(signedDelegate.signature.data)),
+            keyType: signedDelegate.signature.ed25519Signature != null ? "ed25519" : "secp256k1",
+          },
+        }; */
+      },
+    );
+
+    return {
+      signedDelegateActions,
+    } as any;
   };
 }
 

@@ -22,6 +22,39 @@ describe("ActionUi lifecycle", () => {
     await finishPrompt;
   });
 
+  it("returns the prompt result without waiting for the mobile session disposal", async () => {
+    const ui = new ActionUi();
+    let disposed = false;
+    // A disposal that never settles on its own: a held bridge lease used to stall the result here.
+    const action = {
+      disposePreparedMobileSession: () => new Promise<void>(() => {}).then(() => {
+        disposed = true;
+      }),
+    };
+    (ui as any).activeAction = action;
+
+    const finished = await Promise.race([
+      (ui as any).finishPrompt(action).then(() => "finished"),
+      new Promise((resolve) => setTimeout(() => resolve("stalled"), 50)),
+    ]);
+
+    expect(finished).toBe("finished");
+    expect(disposed).toBe(false);
+    expect((ui as any).activeAction).toBeUndefined();
+  });
+
+  it("logs a failed background disposal instead of throwing into the caller", async () => {
+    const ui = new ActionUi();
+    const errors: unknown[] = [];
+    (ui as any).logger = { err: (...args: unknown[]) => errors.push(args), log: () => {} };
+    const action = { disposePreparedMobileSession: () => Promise.reject(new Error("lease_timeout")) };
+
+    await (ui as any).finishPrompt(action);
+    await ui.pendingDisposal;
+
+    expect(errors.length).toBe(1);
+  });
+
   it("ignores late cleanup from an older action after another action is rendered", () => {
     const ui = new ActionUi();
     const oldAction = {};

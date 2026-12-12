@@ -69,6 +69,8 @@ export class ActionUi {
   private knownExecutionTargetBeforeUiCheck: TMeteorConnectionExecutionTarget | undefined =
     undefined;
   private activeAction?: ExecutableAction<any>;
+  /** Background teardown of the last prompt's mobile session; exposed for tests. */
+  pendingDisposal?: Promise<void>;
   private renderedAction?: ExecutableAction<any>;
 
   /**
@@ -157,13 +159,16 @@ export class ActionUi {
     }
     this.cleanup(action);
     if (this.activeAction === action) this.activeAction = undefined;
-    try {
-      await action.disposePreparedMobileSession();
-    } catch (error) {
+    // The prepared Meteor Mobile session is torn down in the background, never awaited here.
+    // Its release goes through the bridge's session-context lease, which can be held for up to
+    // the lease timeout (~15s); awaiting it delayed every web/extension result by that long and
+    // left the dApp's connector empty meanwhile. The next prompt still waits for this disposal
+    // before preparing a new bridge (`releaseSession` chains on `sessionDisposalPromise`).
+    this.pendingDisposal = action.disposePreparedMobileSession().catch((error) => {
       // Session teardown must never retain the global action lock or replace the caller's
       // original result/cancellation error.
       this.logger.err("Failed to dispose completed Meteor Connect action", error);
-    }
+    });
   }
 
   private renderAction(
