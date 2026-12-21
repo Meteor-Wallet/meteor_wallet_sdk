@@ -26,8 +26,8 @@ import { base58, base64 } from "@scure/base";
  */
 
 const RPC_URLS = {
-  mainnet: "https://rpc.mainnet.near.org",
-  testnet: "https://rpc.testnet.near.org",
+  mainnet: "https://free.rpc.fastnear.com",
+  testnet: "https://test.rpc.fastnear.com",
 } as const;
 
 type TNearNetworkId = keyof typeof RPC_URLS;
