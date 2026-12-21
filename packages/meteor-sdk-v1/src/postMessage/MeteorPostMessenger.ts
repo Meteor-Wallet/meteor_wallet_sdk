@@ -90,8 +90,16 @@ class ComWindow {
       const w = SIGN_POPUP_WIDTH;
       const h = SIGN_POPUP_HEIGHT;
 
-      const y = window.top!.outerHeight / 2 + window.top!.screenY - h / 2;
-      const x = window.top!.outerWidth / 2 + window.top!.screenX - w / 2;
+      // Inside a cross-origin frame (e.g. a wallet's in-app browser) reading `window.top`'s geometry
+      // throws a SecurityError and no popup ever opened: centre on this window instead
+      let host: Window = window;
+      try {
+        if (window.top != null && Number.isFinite(window.top.outerHeight)) host = window.top;
+      } catch {
+        host = window;
+      }
+      const y = host.outerHeight / 2 + host.screenY - h / 2;
+      const x = host.outerWidth / 2 + host.screenX - w / 2;
 
       const newWindow: Window | null = window.open(
         `${baseWalletUrl}/connect/${connection.network}/${
