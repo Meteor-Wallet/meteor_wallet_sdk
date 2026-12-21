@@ -99,4 +99,3 @@ The demo manifest (`manifest.json`) for NEAR Connect is here: `packages\meteor-s
 
 Sometimes a full stop of Vite and restart using `bun dev` is required to see changes.
 
-.
